@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -10,7 +11,19 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push }),
 }));
 
-beforeEach(() => push.mockClear());
+const auth = vi.hoisted(() => ({
+  signOut: vi.fn(),
+}));
+vi.mock('@/context/AuthProvider', () => ({
+  useAuth: () => auth,
+  AuthProvider: ({ children }: { children: ReactNode }) => children,
+}));
+
+beforeEach(() => {
+  push.mockClear();
+  auth.signOut.mockReset();
+  auth.signOut.mockResolvedValue(undefined);
+});
 
 function renderNav(props: Parameters<typeof SideNav>[0] = {}) {
   return render(
@@ -80,6 +93,13 @@ describe('SideNav', () => {
     renderNav();
     expect(
       screen.getByRole('switch', { name: /테마/ }),
+    ).toBeInTheDocument();
+  });
+
+  it('renders the logout button in the footer', () => {
+    renderNav();
+    expect(
+      screen.getByRole('button', { name: '로그아웃' }),
     ).toBeInTheDocument();
   });
 });

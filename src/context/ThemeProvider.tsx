@@ -1,10 +1,14 @@
 'use client';
 
-// Light/dark theme state. Initialised to 'light' (SSR-safe), then hydrated
-// from localStorage after mount. Every change is mirrored onto
-// document.documentElement[data-theme] — the design system's dark mirror keys
-// off that attribute — and persisted; the first persist run is skipped so
-// hydration doesn't echo a redundant write.
+// Theme state — cloud-aware.
+//
+// Anti-FOUC path (always): on mount, read localStorage and apply
+// document.documentElement.dataset.theme before any paint.
+//
+// Cloud path (when signed in): once we have a user, prefer the server-stored
+// theme (from profiles); a manual toggle upserts back to the server. The
+// localStorage value is kept in sync so the next session-less paint still
+// reflects the user's last choice.
 
 import {
   createContext,
@@ -16,6 +20,8 @@ import {
 } from 'react';
 import type { Theme } from '@/lib/types';
 import { loadTheme, saveTheme } from '@/lib/store/persistence';
+import { getProfile, upsertProfile } from '@/lib/store/remote';
+import { useAuth } from '@/context/AuthProvider';
 
 interface ThemeContextValue {
   theme: Theme;
@@ -25,13 +31,17 @@ interface ThemeContextValue {
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
+  const { user, client } = useAuth();
   const [theme, setTheme] = useState<Theme>('light');
   const ready = useRef(false);
 
+  // Anti-FOUC: local first.
   useEffect(() => {
     setTheme(loadTheme());
   }, []);
 
+  // Sync to <html data-theme> + persist local. First effect run is skipped so
+  // hydration doesn't echo a redundant write.
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     if (!ready.current) {
@@ -41,8 +51,34 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     saveTheme(theme);
   }, [theme]);
 
+  // Cloud hydrate: when a user is present, prefer the server value.
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    getProfile(client)
+      .then((profile) => {
+        if (cancelled || !profile) return;
+        setTheme(profile.theme);
+      })
+      .catch(() => {
+        // ignore — anti-FOUC local value stays
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, client]);
+
   const toggleTheme = () =>
-    setTheme((t) => (t === 'light' ? 'dark' : 'light'));
+    setTheme((t) => {
+      const next: Theme = t === 'light' ? 'dark' : 'light';
+      if (user) {
+        // Fire-and-forget; cloud upsert failure shouldn't block the UX.
+        void upsertProfile(client, { theme: next }, user.id).catch(() => {
+          // no-op: local + localStorage already reflects the choice.
+        });
+      }
+      return next;
+    });
 
   return (
     <ThemeContext.Provider value={{ theme, toggleTheme }}>
